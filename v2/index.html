@@ -164,10 +164,12 @@ input[type=number]{width:96px;height:38px;text-align:center}
 .gear:hover{background:rgba(255,255,255,.1);color:#e9edf5}
 .gear .dotg{width:6px;height:6px;border-radius:50%;background:#4a5364;flex:0 0 auto;transition:.2s}
 .gear .dotg.on{background:#00d6a3;box-shadow:0 0 8px rgba(0,214,163,.95)}
-#themeBtn{margin-left:auto}
+#themeBtn{margin-left:auto;padding:0 9px}
 #gearBtn{margin-left:8px}
-.tdot{width:6px;height:6px;border-radius:50%;background:#8fabff;flex:0 0 auto;box-shadow:0 0 8px rgba(143,171,255,.8)}
-html[data-theme="paper"] .tdot{background:#0f5c4e;box-shadow:none}
+#themeBtn .ico{width:15px;height:15px;display:block}
+#themeBtn .ico-sun{display:none}
+html[data-theme="paper"] #themeBtn .ico-sun{display:block}
+html[data-theme="paper"] #themeBtn .ico-moon{display:none}
 html[data-theme="paper"] #themeBtn{background:#fff;border-color:#e0dbd0;color:#141310}
 html[data-theme="paper"] .gear:hover{background:#f4f1ea;color:#141310}
 .set-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -215,7 +217,7 @@ html[data-theme="paper"] .link{text-decoration-color:#bcd7c8}
   <div class="hd">
     <div class="brand"><span class="dot"></span>快传<em>V2</em></div>
     <div class="tag">流式传输 · 断点续传 · 一对多 · 暂停与限速</div>
-    <button class="gear" id="themeBtn" title="在「深夜玻璃」和「纸感清爽」之间切换"><span class="tdot" id="themeDot"></span><span id="themeLabel">浅色</span></button>
+    <button class="gear" id="themeBtn" title="夜间模式 / 白天模式"><svg class="ico ico-moon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.9 15.4A9.1 9.1 0 0 1 8.6 3.1 9.1 9.1 0 1 0 20.9 15.4z"/></svg><svg class="ico ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"><path d="M12 2.4v2.3M12 19.3v2.3M2.4 12h2.3M19.3 12h2.3M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></g></svg></button>
     <button class="gear" id="gearBtn">连接设置<span class="dotg" id="turnDot"></span></button>
   </div>
 
@@ -1360,11 +1362,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
   // 深浅两套皮肤：① 深夜玻璃 / ② 纸感清爽
   (function initTheme() {
-    var btn = $('#themeBtn'), label = $('#themeLabel');
+    var btn = $('#themeBtn');
     function cur() { return document.documentElement.getAttribute('data-theme') === 'paper' ? 'paper' : 'glass'; }
     function sync() {
       var t = cur();
-      label.textContent = t === 'paper' ? '浅色' : '深色';
+      btn.title = t === 'paper' ? '当前：白天模式（点一下切到夜间）' : '当前：夜间模式（点一下切到白天）';
       var mc = document.querySelector('meta[name="theme-color"]');
       if (mc) mc.setAttribute('content', t === 'paper' ? '#f6f4ef' : '#08090c');
     }
@@ -1373,7 +1375,7 @@ document.addEventListener('DOMContentLoaded', function () {
       document.documentElement.setAttribute('data-theme', next);
       try { localStorage.setItem('kuai2.theme', next); } catch (e) {}
       sync();
-      toast(next === 'paper' ? '已切到纸感清爽（浅色）' : '已切到深夜玻璃（深色）');
+      toast(next === 'paper' ? '白天模式' : '夜间模式');
     };
     sync();
   })();
