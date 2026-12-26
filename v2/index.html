@@ -1,7 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="paper">
 <head>
 <meta charset="utf-8">
+<meta name="theme-color" content="#f6f4ef">
+<script>try{var __t=localStorage.getItem('kuai2.theme');if(__t==='glass'||__t==='paper'){document.documentElement.setAttribute('data-theme',__t)}}catch(e){}</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>快传 v2 · P2P 大文件直传</title>
 <style>
@@ -162,9 +164,49 @@ input[type=number]{width:96px;height:38px;text-align:center}
 .gear:hover{background:rgba(255,255,255,.1);color:#e9edf5}
 .gear .dotg{width:6px;height:6px;border-radius:50%;background:#4a5364;flex:0 0 auto;transition:.2s}
 .gear .dotg.on{background:#00d6a3;box-shadow:0 0 8px rgba(0,214,163,.95)}
+#themeBtn{margin-left:auto}
+#gearBtn{margin-left:8px}
+.tdot{width:6px;height:6px;border-radius:50%;background:#8fabff;flex:0 0 auto;box-shadow:0 0 8px rgba(143,171,255,.8)}
+html[data-theme="paper"] .tdot{background:#0f5c4e;box-shadow:none}
+html[data-theme="paper"] #themeBtn{background:#fff;border-color:#e0dbd0;color:#141310}
+html[data-theme="paper"] .gear:hover{background:#f4f1ea;color:#141310}
 .set-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media(max-width:600px){.set-row{grid-template-columns:1fr}}
 .okhint{color:#3fdca7}
+
+/* ================= SKIN: paper（纸感清爽，②） ================= */
+html[data-theme="paper"] body{background:#f6f4ef;color:#141310}
+html[data-theme="paper"] body::before{display:none}
+html[data-theme="paper"] :where(.hero p.desc,.hint,.lab,.foot,.hd .tag,.files-foot,.prog-meta,.sess-meta,.p-state,.role-btn i,.facts span,.seg button,.drop p,.sess-hd .st,.files li .s,.gear){color:#6f6a5f !important}
+html[data-theme="paper"] :where(.role-btn b,.facts b,.step-hd,.prog-title,.p-name,.sess-hd b,.files li .n,.prog-meta b,.sess-meta b,.card-hd h2,.btn,.back,.codeinput input){color:#141310 !important}
+html[data-theme="paper"] .brand{color:#141310;letter-spacing:.2em}
+html[data-theme="paper"] .brand .dot{background:#0f5c4e;box-shadow:none}
+html[data-theme="paper"] .brand em{color:#0f5c4e;background:#e6efe9;border-color:#cfe0d6}
+html[data-theme="paper"] .card{background:#fff;border:1px solid #e4dfd4;border-radius:8px;box-shadow:none}
+html[data-theme="paper"] .hero h1{font-family:"Songti SC","Noto Serif SC",Georgia,serif;font-weight:700;color:#141310;letter-spacing:0}
+html[data-theme="paper"] .hero h1 span{background:none;-webkit-text-fill-color:currentColor;color:#0f5c4e}
+html[data-theme="paper"] :is(.role-btn,.back,.btn,.drop,.files li,.p-row,.sess,.gear){background:#fff;border-color:#e0dbd0;box-shadow:none}
+html[data-theme="paper"] .role-btn:hover{transform:none;box-shadow:none;border-color:#141310}
+html[data-theme="paper"] .role-btn::after{color:#c3bcae}
+html[data-theme="paper"] .seg{background:#f2efe8;border-color:#e4dfd4}
+html[data-theme="paper"] .seg button.on{background:#141310;color:#fff !important;box-shadow:none}
+html[data-theme="paper"] .facts{border-top-color:#ece7dc}
+html[data-theme="paper"] .num{background:#fff;border:1px solid #141310;color:#141310}
+html[data-theme="paper"] .btn.primary{background:#141310;border-color:#141310;color:#fff !important;box-shadow:none}
+html[data-theme="paper"] .btn:hover:not(:disabled){background:#f4f1ea;border-color:#8a8477}
+html[data-theme="paper"] .drop:hover,html[data-theme="paper"] .drop.over{border-color:#0f5c4e;background:#f3f8f5}
+html[data-theme="paper"] .drop .ico{color:#0f5c4e}
+html[data-theme="paper"] .codebox{background:#fbfaf6;border:1px solid #ddd7ca}
+html[data-theme="paper"] .code{color:#141310;text-shadow:none}
+html[data-theme="paper"] :is(textarea,input[type=text],input[type=password],input[type=number]){background:#fff;border-color:#ddd7ca;color:#141310 !important}
+html[data-theme="paper"] .bar{background:#ece7dc}
+html[data-theme="paper"] .bar-fill{background:#0f5c4e;box-shadow:none}
+html[data-theme="paper"] .pill{background:#e6efe9;border-color:#bcd7c8;color:#0f5c4e !important}
+html[data-theme="paper"] .pill.off{background:#f0ede6;border-color:#ddd7ca;color:#7a7367 !important}
+html[data-theme="paper"] :is(.prog-pct,.link,.status:not(.err),.p-row.done .p-state){color:#0f5c4e !important}
+html[data-theme="paper"] .status.err{color:#b3261e !important}
+html[data-theme="paper"] .gear .dotg.on{background:#0f5c4e;box-shadow:none}
+html[data-theme="paper"] .link{text-decoration-color:#bcd7c8}
 </style>
 </head>
 <body>
@@ -173,6 +215,7 @@ input[type=number]{width:96px;height:38px;text-align:center}
   <div class="hd">
     <div class="brand"><span class="dot"></span>快传<em>V2</em></div>
     <div class="tag">流式传输 · 断点续传 · 一对多 · 暂停与限速</div>
+    <button class="gear" id="themeBtn" title="在「深夜玻璃」和「纸感清爽」之间切换"><span class="tdot" id="themeDot"></span><span id="themeLabel">浅色</span></button>
     <button class="gear" id="gearBtn">连接设置<span class="dotg" id="turnDot"></span></button>
   </div>
 
@@ -1314,6 +1357,26 @@ document.addEventListener('DOMContentLoaded', function () {
     try { localStorage.removeItem('kuai2.turn'); } catch (e) {}
     refreshTurn(); toast('已清除');
   };
+
+  // 深浅两套皮肤：① 深夜玻璃 / ② 纸感清爽
+  (function initTheme() {
+    var btn = $('#themeBtn'), label = $('#themeLabel');
+    function cur() { return document.documentElement.getAttribute('data-theme') === 'paper' ? 'paper' : 'glass'; }
+    function sync() {
+      var t = cur();
+      label.textContent = t === 'paper' ? '浅色' : '深色';
+      var mc = document.querySelector('meta[name="theme-color"]');
+      if (mc) mc.setAttribute('content', t === 'paper' ? '#f6f4ef' : '#08090c');
+    }
+    btn.onclick = function () {
+      var next = cur() === 'paper' ? 'glass' : 'paper';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem('kuai2.theme', next); } catch (e) {}
+      sync();
+      toast(next === 'paper' ? '已切到纸感清爽（浅色）' : '已切到深夜玻璃（深色）');
+    };
+    sync();
+  })();
 
   // 角色
   Array.prototype.forEach.call(document.querySelectorAll('.role-btn'), function (b) {
