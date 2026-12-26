@@ -164,7 +164,8 @@ input[type=number]{width:96px;height:38px;text-align:center}
 .gear:hover{background:rgba(255,255,255,.1);color:#e9edf5}
 .gear .dotg{width:6px;height:6px;border-radius:50%;background:#4a5364;flex:0 0 auto;transition:.2s}
 .gear .dotg.on{background:#00d6a3;box-shadow:0 0 8px rgba(0,214,163,.95)}
-#themeBtn{margin-left:auto;padding:0 9px}
+#diagBtn{margin-left:auto}
+#themeBtn{margin-left:8px;padding:0 9px}
 #gearBtn{margin-left:8px}
 #themeBtn .ico{width:15px;height:15px;display:block}
 #themeBtn .ico-sun{display:none}
@@ -209,6 +210,9 @@ html[data-theme="paper"] :is(.prog-pct,.link,.status:not(.err),.p-row.done .p-st
 html[data-theme="paper"] .status.err{color:#b3261e !important}
 html[data-theme="paper"] .gear .dotg.on{background:#0f5c4e;box-shadow:none}
 html[data-theme="paper"] .link{text-decoration-color:#bcd7c8}
+#diagOut{margin:14px 0 0;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.75;white-space:pre-wrap;word-break:break-all;color:#c3cde0;max-height:300px;overflow:auto}
+html[data-theme="paper"] #diagOut{background:#fbfaf6;border-color:#ddd7ca;color:#3a362e}
+html[data-theme="paper"] #diagBtn{background:#fff;border-color:#e0dbd0;color:#141310}
 </style>
 </head>
 <body>
@@ -217,6 +221,7 @@ html[data-theme="paper"] .link{text-decoration-color:#bcd7c8}
   <div class="hd">
     <div class="brand"><span class="dot"></span>快传<em>V2</em></div>
     <div class="tag">流式传输 · 断点续传 · 一对多 · 暂停与限速</div>
+    <button class="gear" id="diagBtn" title="连接诊断：为什么连不上 / 走在什么线路上">诊断</button>
     <button class="gear" id="themeBtn" title="夜间模式 / 白天模式"><svg class="ico ico-moon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.9 15.4A9.1 9.1 0 0 1 8.6 3.1 9.1 9.1 0 1 0 20.9 15.4z"/></svg><svg class="ico ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"><path d="M12 2.4v2.3M12 19.3v2.3M2.4 12h2.3M19.3 12h2.3M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></g></svg></button>
     <button class="gear" id="gearBtn">连接设置<span class="dotg" id="turnDot"></span></button>
   </div>
@@ -238,6 +243,22 @@ html[data-theme="paper"] .link{text-decoration-color:#bcd7c8}
     </div>
     <div class="row"><button class="btn primary" id="turnSave">保存并生效</button><button class="btn ghost" id="turnClear">清除</button></div>
     <p class="hint" id="turnState">当前：仅 STUN 直连（未配置 TURN）</p>
+  </div>
+
+  <!-- ============ 连接诊断 ============ -->
+  <div class="card" id="diagCard" hidden style="margin-bottom:18px">
+    <div class="card-hd" style="margin-bottom:14px">
+      <h2>连接诊断</h2>
+      <button class="back" id="diagClose" style="margin-left:auto">✕</button>
+    </div>
+    <p class="hint" style="margin-top:0">
+      三步看清问题在哪：<b>信令</b>能不能连上服务器、<b>打洞</b>能不能拿到本机公网地址、<b>当前线路</b>是直连还是中继。连不上或很慢时先点一次，把结果复制过来最准。
+    </p>
+    <div class="row">
+      <button class="btn primary" id="diagRun">开始自检</button>
+      <button class="btn ghost" id="diagCopy">复制结果</button>
+    </div>
+    <pre id="diagOut">还没自检。点上面「开始自检」，大约 5～12 秒。</pre>
   </div>
 
   <!-- ============ 首页 ============ -->
@@ -620,6 +641,7 @@ function linkFromPeerConn(conn) {
   var L = { onmsg: null, onclose: null };
   var dc = conn.dataChannel || conn._dc;
   if (dc) dc.binaryType = 'arraybuffer';
+  L.pc = conn.peerConnection || null;
   L.send = function (u8) { conn.send(u8); };
   Object.defineProperty(L, 'buffered', { get: function () { var c = conn.dataChannel || conn._dc; return c ? c.bufferedAmount : 0; } });
   L.close = function () { try { conn.close(); } catch (e) {} };
@@ -627,9 +649,10 @@ function linkFromPeerConn(conn) {
   conn.on('close', function () { if (L.onclose) L.onclose(); });
   return L;
 }
-function linkFromDC(dc) {
+function linkFromDC(dc, pc) {
   dc.binaryType = 'arraybuffer';
   var L = { onmsg: null, onclose: null };
+  L.pc = pc || null;
   L.send = function (u8) { dc.send(u8); };
   Object.defineProperty(L, 'buffered', { get: function () { return dc.bufferedAmount; } });
   L.close = function () { try { dc.close(); } catch (e) {} };
@@ -1171,7 +1194,7 @@ function waitIce(pc, ms) {
   return new Promise(function (resolve) {
     if (pc.iceGatheringState === 'complete') return resolve();
     var done = false;
-    var t = setTimeout(fin, ms || 5000);
+    var t = setTimeout(fin, ms || 8000);
     function fin() { if (done) return; done = true; clearTimeout(t); pc.removeEventListener('icegatheringstatechange', h); resolve(); }
     function h() { if (pc.iceGatheringState === 'complete') fin(); }
     pc.addEventListener('icegatheringstatechange', h);
@@ -1186,10 +1209,10 @@ async function genOffer() {
     var dc = S.pc.createDataChannel('file', { ordered: true });
     dc.binaryType = 'arraybuffer';
     S.manualSid = 'm' + rid(8);
-    var L = linkFromDC(dc);
+    var L = linkFromDC(dc, S.pc);
     dc.onopen = function () { attachSenderLink(L, S.manualSid); };
     await S.pc.setLocalDescription(await S.pc.createOffer());
-    await waitIce(S.pc, 5000);
+    await waitIce(S.pc, 8000);
     $('#offerOut').value = b64enc(JSON.stringify({ v: PROTO, r: 'offer', s: S.pc.localDescription.sdp }));
     setStatus('#sendStatus', '连接码已生成，复制给对方，再把对方的应答码粘到下面', 'ok');
   } catch (e) {
@@ -1244,12 +1267,12 @@ async function genAnswer() {
     R.pc.ondatachannel = function (e) {
       var dc = e.channel;
       dc.binaryType = 'arraybuffer';
-      var L = linkFromDC(dc);
+      var L = linkFromDC(dc, R.pc);
       dc.onopen = function () { attachReceiverLink(L); };
     };
     await R.pc.setRemoteDescription({ type: 'offer', sdp: o.s });
     await R.pc.setLocalDescription(await R.pc.createAnswer());
-    await waitIce(R.pc, 5000);
+    await waitIce(R.pc, 8000);
     $('#answerOut').value = b64enc(JSON.stringify({ v: PROTO, r: 'answer', s: R.pc.localDescription.sdp }));
     setStatus('#recvStatus', '应答码已生成，发回给对方，等他点完成连接', 'ok');
   } catch (e) {
@@ -1313,6 +1336,111 @@ setInterval(function () {
 }, 400);
 
 /* =====================================================================
+   连接诊断
+===================================================================== */
+function maskIp(a) {
+  var p = String(a || '').split('.');
+  return p.length === 4 ? p[0] + '.' + p[1] + '.*.*' : String(a || '?');
+}
+function diagSignal() {
+  var t0 = performance.now();
+  return new Promise(function (res) {
+    var p, done = false;
+    function fin(r) { if (done) return; done = true; try { p && p.destroy(); } catch (e) {} res(r); }
+    try { p = new Peer(null, { debug: 0, config: { iceServers: getIceServers() } }); }
+    catch (e) { return done = true, res({ ok: false, msg: '初始化失败：' + (e.message || e) }); }
+    var t = setTimeout(function () { fin({ ok: false, msg: '12 秒没连上 0.peerjs.com' }); }, 12000);
+    p.on('open', function () { clearTimeout(t); fin({ ok: true, msg: '通，用时 ' + Math.round(performance.now() - t0) + 'ms' }); });
+    p.on('error', function (err) { clearTimeout(t); fin({ ok: false, msg: '出错 ' + ((err && err.type) || err) }); });
+  });
+}
+async function diagStun(ms) {
+  var pc = new RTCPeerConnection({ iceServers: getIceServers() });
+  var list = [];
+  try {
+    pc.createDataChannel('diag');
+    pc.onicecandidate = function (e) { if (e.candidate && e.candidate.candidate) list.push(e.candidate); };
+    await pc.setLocalDescription(await pc.createOffer());
+  } catch (e) {}
+  await sleep(ms || 8000);
+  try { pc.close(); } catch (e) {}
+  var c = { host: 0, srflx: 0, relay: 0, prflx: 0, pub: '' };
+  for (var i = 0; i < list.length; i++) {
+    var x = list[i], t = x.type || 'host';
+    if (c[t] === undefined) c[t] = 0;
+    c[t]++;
+    if (t === 'srflx' && x.address && !c.pub) c.pub = maskIp(x.address);
+  }
+  return { c: c, total: list.length };
+}
+function livePc() {
+  for (var i = 0; i < S.sessions.length; i++) {
+    var ss = S.sessions[i];
+    if (ss && !ss.dead && ss.link && ss.link.pc) return ss.link.pc;
+  }
+  if (R.link && R.link.pc) return R.link.pc;
+  if (S.pc) return S.pc;
+  if (R.pc) return R.pc;
+  return null;
+}
+async function diagLine(pc) {
+  if (!pc) return null;
+  try {
+    var s = await pc.getStats(), cand = {}, best = null;
+    s.forEach(function (r) {
+      if (r.type === 'local-candidate' || r.type === 'remote-candidate') cand[r.id] = r;
+      if (r.type === 'candidate-pair' && r.state === 'succeeded' && (!best || r.nominated)) best = r;
+    });
+    var st = pc.connectionState || pc.iceConnectionState || '?';
+    if (!best) return { state: st, pair: null };
+    var lc = cand[best.localCandidateId] || {}, rc = cand[best.remoteCandidateId] || {};
+    return {
+      state: st,
+      pair: {
+        lt: lc.candidateType || '?', rt: rc.candidateType || '?',
+        proto: String(lc.protocol || '?').toUpperCase(),
+        rtt: best.currentRoundTripTime != null ? Math.round(best.currentRoundTripTime * 1000) : null,
+        out: best.availableOutgoingBitrate ? Math.round(best.availableOutgoingBitrate / 1000000) : null
+      }
+    };
+  } catch (e) { return { state: '取不到（' + (e.message || e) + '）', pair: null }; }
+}
+async function runDiag() {
+  var out = $('#diagOut'), btn = $('#diagRun');
+  btn.disabled = true; btn.textContent = '自检中…';
+  var L = [];
+  var ua = (navigator.userAgent.match(/Edg\/[\d.]+/) || navigator.userAgent.match(/Chrome\/[\d.]+/) || ['未知浏览器'])[0];
+  L.push('快传 v2 连接诊断  ' + new Date().toLocaleString());
+  L.push('浏览器 ' + ua + ' · ' + (navigator.platform || ''));
+  L.push('TURN ' + (turnReady() ? '已配置 ' + TURN.urls.length + ' 条' : '未配置（只走 STUN 直连）'));
+  out.textContent = L.join('\n') + '\n\n① 检查信令服务器…';
+  var sg = await diagSignal();
+  L.push('① 信令(PeerJS) ' + (sg.ok ? '通' : '不通') + ' — ' + sg.msg);
+  out.textContent = L.join('\n') + '\n\n② 检查本机打洞能力，约需 8 秒…';
+  var st = await diagStun(8000);
+  var c = st.c;
+  L.push('② 打洞候选 共 ' + st.total + ' 个：host ' + (c.host || 0) + ' / srflx ' + (c.srflx || 0) + ' / relay ' + (c.relay || 0));
+  L.push('   本机公网地址 ' + (c.pub ? c.pub + '（拿到，说明路由器允许打洞）' : '没拿到（对称 NAT 或防火墙拦了）'));
+  out.textContent = L.join('\n') + '\n\n③ 读取当前线路…';
+  var pc = livePc();
+  var ln = await diagLine(pc);
+  if (!pc) L.push('③ 当前线路 还没有建立任何连接');
+  else if (!ln || !ln.pair) L.push('③ 当前线路 未建立（状态 ' + ((ln && ln.state) || '?') + '）');
+  else L.push('③ 当前线路 ' + ln.pair.lt + ' ↔ ' + ln.pair.rt + ' · ' + ln.pair.proto +
+    (ln.pair.rtt != null ? ' · 往返 ' + ln.pair.rtt + 'ms' : '') +
+    (ln.pair.out ? ' · 可用上行 ≈' + ln.pair.out + 'Mbps' : ''));
+  var v = [];
+  if (!sg.ok) v.push('信令不通 → 别用房间码了，改「手动连接」，连接码用微信发过去，完全不依赖服务器。');
+  if (!c.srflx && !turnReady()) v.push('拿不到公网地址 → 这台机器打洞基本没戏，异地必须填 TURN 中继；同一 WiFi 不受影响。');
+  if (ln && ln.pair && (ln.pair.lt === 'relay' || ln.pair.rt === 'relay')) v.push('现在走的是中继，速度被中继带宽卡着，10G 会非常慢。');
+  if (ln && ln.pair && ln.pair.rtt != null && ln.pair.rtt > 120 && ln.pair.lt !== 'relay') v.push('直连但往返 ' + ln.pair.rtt + 'ms，跨运营商绕路，单条流跑不快，属于线路问题。');
+  L.push('');
+  L.push('结论 ' + (v.length ? v.join(' ') : '三项都正常；剩下的上限就是两边宽带的上行带宽（30Mbps 上传 ≈ 3.7MB/s）。'));
+  out.textContent = L.join('\n');
+  btn.disabled = false; btn.textContent = '重新自检';
+}
+
+/* =====================================================================
    事件绑定
 ===================================================================== */
 document.addEventListener('DOMContentLoaded', function () {
@@ -1341,6 +1469,13 @@ document.addEventListener('DOMContentLoaded', function () {
   }
   refreshTurn();
   $('#gearBtn').onclick = function () { var c = $('#setCard'); c.hidden = !c.hidden; };
+  $('#diagBtn').onclick = function () {
+    var c = $('#diagCard'); c.hidden = !c.hidden;
+    if (!c.hidden) { try { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {} }
+  };
+  $('#diagClose').onclick = function () { $('#diagCard').hidden = true; };
+  $('#diagRun').onclick = function () { runDiag(); };
+  $('#diagCopy').onclick = function () { copyText($('#diagOut').textContent || ''); };
   $('#setClose').onclick = function () { $('#setCard').hidden = true; };
   $('#turnSave').onclick = function () {
     var urls = parseTurnUrls($('#turnUrl').value), u = $('#turnUser').value.trim(), p = $('#turnPass').value.trim();
