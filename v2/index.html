@@ -429,7 +429,10 @@ var BASE_STUN = [
   { urls: 'stun:stun.miwifi.com:3478' },
   { urls: 'stun:stun.chat.bilibili.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' }
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.nextcloud.com:443' },
+  { urls: 'stun:stun.syncthing.net:3478' }
 ];
 var TURN = { urls: [], username: '', credential: '' };
 
@@ -1096,14 +1099,15 @@ function finishRecv() {
 /* ---- 自动重连 ---- */
 function scheduleReconnect() {
   if (R.finished || R.mode !== 'auto' || R.reconnecting) return;
-  if (R.tries >= 15) {
-    setStatus('#recvStatus', '重连失败太多次，请手动刷新页面后再接一次', 'err');
+  if (R.tries >= 8) {
+    setStatus('#recvStatus', '连续 8 次都打不通（两边的网络互相不允许直连）。去右上「诊断」跑一次看 ② 有没有公网地址；要绕过这条路就切「手动连接」，连接码用微信发。', 'err');
     return;
   }
   R.reconnecting = true;
-  var wait = Math.min(3 + R.tries * 1.5, 12);
+  var wait = Math.min(2 + R.tries, 8);
   R.tries++;
-  setStatus('#recvStatus', '连接断开，' + wait.toFixed(0) + ' 秒后自动重连（第 ' + R.tries + ' 次）…', 'loading');
+  var tip = R.tries >= 3 ? '（第 ' + R.tries + ' 次）打不通可以切「手动连接」绕开服务器' : '（第 ' + R.tries + ' 次）';
+  setStatus('#recvStatus', '通道没通，' + wait.toFixed(0) + ' 秒后重试' + tip + '…', 'loading');
   setTimeout(function () {
     R.reconnecting = false;
     if (R.finished) return;
@@ -1117,7 +1121,7 @@ function tryConnect() {
   var conn = R.peer.connect('kuai2-' + R.code, { reliable: true, serialization: 'raw' });
   var timer = setTimeout(function () {
     if (!R.link) { try { conn.close(); } catch (e) {} scheduleReconnect(); }
-  }, 25000);
+  }, 12000);
   conn.on('open', function () {
     clearTimeout(timer);
     attachReceiverLink(linkFromPeerConn(conn));
@@ -1210,7 +1214,7 @@ async function genOffer() {
     dc.binaryType = 'arraybuffer';
     S.manualSid = 'm' + rid(8);
     var L = linkFromDC(dc, S.pc);
-    dc.onopen = function () { attachSenderLink(L, S.manualSid); };
+    dc.onopen = function () { attachSenderLink(L, S.manualSid); setStatus('#sendStatus', '通道已建立，等对方选好保存位置', 'ok'); };
     await S.pc.setLocalDescription(await S.pc.createOffer());
     await waitIce(S.pc, 8000);
     $('#offerOut').value = b64enc(JSON.stringify({ v: PROTO, r: 'offer', s: S.pc.localDescription.sdp }));
