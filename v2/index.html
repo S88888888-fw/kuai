@@ -421,8 +421,12 @@ html[data-theme="paper"] #diagBtn{background:#fff;border-color:#e0dbd0;color:#14
    常量 / 协议
 ===================================================================== */
 var PROTO = 2;
-var CHUNK = 256 * 1024;
+// 关键：SCTP 单条消息上限 256KB（262144 字节），帧头占 1 字节，
+// 所以分块必须留出余量。之前写 256KB 正好超 1 字节 → 第一块就发不出去、通道被关掉。
+var CHUNK = 240 * 1024;
 var HIGH_WATER = 4 * 1024 * 1024;   // 低于 PeerJS 内部 8MB 上限，避免两级缓冲叠加
+var HIGH_PENDING = 32 * 1024 * 1024; // 接收端写盘积压上限：超过就让对方降速（10G 不进内存）
+var LOW_WATER = 8 * 1024 * 1024;
 var F_CTRL = 1, F_DATA = 2;
 
 var BASE_STUN = [
@@ -567,6 +571,7 @@ var R = {
   dir: null,
   started: false, finished: false, paused: false,
   bytes: 0, speed: 0, lastT: 0, lastB: 0,
+  pending: 0, slowSent: false, lastErr: null,
   reconnecting: false, tries: 0,
   finishAt: 0
 };
@@ -613,6 +618,8 @@ function Progress(ids) {
     P.paint();
   };
   P.add = function (n) { P.done += n; };
+  // 直接用「实际收到的累计字节」来刷新，避免累加器和真实字节走偏导致进度卡在 60% 之类
+  P.setDone = function (v) { if (v > P.done) P.done = P.total ? Math.min(v, P.total) : v; };
   P.paint = function () {
     var now = Date.now(), dt = (now - P.lastT) / 1000;
     if (dt >= 0.2) {
@@ -827,6 +834,8 @@ async function sendBlock(ss, u8, lid) {
   while (true) {
     if (ss.loopId !== lid || ss.aborted || !ss.link || ss.dead) return false;
     if (ss.paused || S.allPaused) { await sleep(90); continue; }
+    // 三重闸门：对方写盘慢（throttled）、发送缓冲满、本方限速
+    if (ss.throttled) { await sleep(25); continue; }
     if (ss.link.buffered > HIGH_WATER) { await sleep(10); continue; }
     break;
   }
@@ -840,6 +849,7 @@ async function sendBlock(ss, u8, lid) {
     try { ss.link.send(frame); } catch (e2) { return false; }
   }
   ss.sentBytes += u8.length;
+  ss.lastProgress = Date.now();
   return true;
 }
 
@@ -857,10 +867,18 @@ async function sessionLoop(ss) {
     }
     ss.idx = i;
     sendCtrl(ss, { t: 'file-begin', i: i });
+    ss.lastProgress = Date.now();
     var ok = await streamFile(ss, i, lid);
-    if (!ok || ss.loopId !== lid) { ss.idx = -1; if (ss.loopId === lid) ss.running = false; return; }
+    if (!ok || ss.loopId !== lid) {
+      ss.idx = -1;
+      if (ss.loopId === lid) {
+        ss.running = false;
+        setStatus('#sendStatus', '停在「' + String(pathOf(S.files[i])).split('/').pop() + '」：读文件或网络出错，点「暂停→继续」可重试，已传完的文件不会重传', 'err');
+      }
+      return;
+    }
     sendCtrl(ss, { t: 'file-end', i: i });
-    await waitAck(ss, i, 25000);
+    await waitAck(ss, i, 10000);
     if (ss.loopId !== lid) { ss.idx = -1; return; }
     ss.done.add(i);
     ss.idx = -1;
@@ -897,6 +915,13 @@ function onSenderCtrl(ss, m) {
   } else if (m.t === 'done-file-ack') {
     var fn = ss.acks.get(m.i);
     if (fn) fn();
+  } else if (m.t === 'slow') {
+    // 对方盘跟不上，先把水面降下来
+    ss.throttled = true;
+    if (ss.refs) ss.refs.st.textContent = '对方写盘较慢，自动降速中';
+  } else if (m.t === 'go') {
+    ss.throttled = false;
+    if (ss.refs && ss.running) ss.refs.st.textContent = '传输中';
   } else if (m.t === 'pause') {
     ss.paused = true;
     if (ss.refs) { ss.refs.pause.textContent = '继续'; ss.refs.st.textContent = '对方已暂停'; }
@@ -1068,20 +1093,40 @@ function beginFile(name) {
 function queueChunk(bytes) {
   var n = bytes.length;
   R.bytes += n;
-  rProg.add(n);
+  R.pending += n;
+  rProg.setDone(R.bytes);
+  // 注意：这里的 catch 不能省。写盘一旦抛错，如果让链变成 rejected，后面所有 then 都会被跳过，
+  // 表现就是「传了一两个文件就没速度」，而且连 ack 都不回。所以每步都要自己兜住。
   R.chain = R.chain.then(function () {
-    if (!R.cur) return;
+    if (!R.cur) { R.pending -= n; return; }
     var r = R.cur.write(bytes);
-    return r && r.then ? r : undefined;
+    return (r && r.then ? r : Promise.resolve()).then(function () {
+      R.pending -= n;
+      // 水位落下来了，让发送端继续
+      if (R.slowSent && R.pending < LOW_WATER) { R.slowSent = false; sendCtrlR({ t: 'go' }); }
+    });
+  }).catch(function (e) {
+    R.pending -= n;
+    R.lastErr = e;
+    if (R.cur) { try { R.cur.close(); } catch (e2) {} R.cur = null; }
   });
+  // 积压太多就要求对方降速：这是 10G 传输不把内存撑爆的关键
+  if (!R.slowSent && R.pending > HIGH_PENDING) { R.slowSent = true; sendCtrlR({ t: 'slow' }); }
 }
 
 function endFile(i) {
-  R.chain = R.chain.then(async function () {
-    try { if (R.cur && R.cur.close) await R.cur.close(); } catch (e) {}
+  R.chain = R.chain.then(function () {
+    var cur = R.cur;
     R.cur = null;
+    if (!cur) return;
+    return cur.close().catch(function () {});
+  }).then(function () {
     R.done.add(i);
     rProg.state(i, '已保存', 'done');
+    sendCtrlR({ t: 'done-file-ack', i: i });
+  }).catch(function () {
+    R.done.add(i);
+    rProg.state(i, '已保存（有写入告警）', 'done');
     sendCtrlR({ t: 'done-file-ack', i: i });
   });
 }
@@ -1089,6 +1134,9 @@ function endFile(i) {
 function finishRecv() {
   R.chain = R.chain.then(function () {
     R.finished = true;
+    // 收尾时进度条可能还差半拍（paint 250ms 一次），强制刷到满格再停，避免「明明传完了却显示 69%」
+    rProg.setDone(R.total || R.bytes);
+    rProg.paint();
     rProg.stop();
     rProg.title('接收完成');
     setStatus('#recvStatus', '全部接收完成，共 ' + fmtBytes(R.bytes), 'ok');
@@ -1334,6 +1382,15 @@ setInterval(function () {
       var inst = (ss.sentBytes - ss.lastB) / dt;
       ss.speed = ss.speed ? ss.speed * 0.6 + inst * 0.4 : inst;
       ss.lastT = now; ss.lastB = ss.sentBytes;
+    }
+    // 卡死看门狗：正在传、没暂停、30 秒一个字节都没动 → 主动断开让对方重连续传
+    if (ss.running && !ss.paused && !ss.throttled && !ss.dead && ss.lastProgress &&
+        now - ss.lastProgress > 30000 && !ss.stalled) {
+      ss.stalled = true;
+      if (ss.refs) ss.refs.st.textContent = '30 秒没进度，正在重连续传…';
+      toast('传输卡住了，正在自动重连');
+      try { ss.link && ss.link.close(); } catch (e) {}
+      setTimeout(function () { ss.stalled = false; }, 20000);
     }
     renderSession(ss);
   });
