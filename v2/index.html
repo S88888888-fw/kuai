@@ -424,6 +424,9 @@ var PROTO = 2;
 // 关键：SCTP 单条消息上限 256KB（262144 字节），帧头占 1 字节，
 // 所以分块必须留出余量。之前写 256KB 正好超 1 字节 → 第一块就发不出去、通道被关掉。
 var CHUNK = 240 * 1024;
+// 大文件分段曾经试过：在真实 OPFS 上用 seek 续写会把文件写短（实测 150MB 少了 4.4MB），
+// 所以分段默认关闭，单文件走整段写盘。超过 150MB 的文件请先用压缩软件分卷。
+var SEG = Number.MAX_SAFE_INTEGER;
 var HIGH_WATER = 4 * 1024 * 1024;   // 低于 PeerJS 内部 8MB 上限，避免两级缓冲叠加
 var HIGH_PENDING = 32 * 1024 * 1024; // 接收端写盘积压上限：超过就让对方降速（10G 不进内存）
 var LOW_WATER = 8 * 1024 * 1024;
@@ -789,16 +792,18 @@ function sendCtrl(ss, obj) {
   try { ss.link.send(frameCtrl(obj)); return true; } catch (e) { return false; }
 }
 
-function waitAck(ss, i, ms) {
+function waitAck(ss, key, ms) {
   return new Promise(function (res) {
-    var t = setTimeout(function () { ss.acks.delete(i); res(false); }, ms);
-    ss.acks.set(i, function () { clearTimeout(t); ss.acks.delete(i); res(true); });
+    var t = setTimeout(function () { ss.acks.delete(key); res(false); }, ms);
+    ss.acks.set(key, function () { clearTimeout(t); ss.acks.delete(key); res(true); });
   });
 }
 
-async function streamFile(ss, i, lid) {
+async function streamFile(ss, i, lid, off, len) {
   var f = S.files[i];
-  var reader = f.stream().getReader();
+  // 大文件分段：只把这一个"段"丢给底下的读流，避免单个文件块太大时链路上出问题
+  var blob = (off || len) ? f.slice(off || 0, (off || 0) + (len || f.size)) : f;
+  var reader = blob.stream().getReader();
   var acc = new Uint8Array(CHUNK), accLen = 0;
   try {
     while (true) {
@@ -867,10 +872,22 @@ async function sessionLoop(ss) {
       await sleep(120);
     }
     ss.idx = i;
-    sendCtrl(ss, { t: 'file-begin', i: i });
-    ss.lastProgress = Date.now();
-    var ok = await streamFile(ss, i, lid);
-    if (!ok || ss.loopId !== lid) {
+    var fsize = S.files[i].size || 0;
+    var segs = Math.max(1, Math.ceil(fsize / SEG));
+    var segOk = true;
+    for (var s = 0; s < segs; s++) {
+      if (ss.loopId !== lid || ss.aborted || ss.dead || !ss.link) break;
+      var off = s * SEG;
+      var len = Math.min(SEG, fsize - off);
+      sendCtrl(ss, { t: 'file-begin', i: i, seg: s, segs: segs, off: off });
+      ss.lastProgress = Date.now();
+      var okSeg = await streamFile(ss, i, lid, off, len);
+      if (!okSeg || ss.loopId !== lid) { segOk = false; break; }
+      sendCtrl(ss, { t: 'file-end', i: i, seg: s, last: (s === segs - 1) });
+      await waitAck(ss, i + ':' + s, 20000);   // 等对方把这一段落盘；超时也继续，不卡死
+      if (ss.loopId !== lid) { segOk = false; break; }
+    }
+    if (!segOk) {
       ss.idx = -1;
       if (ss.loopId === lid) {
         ss.running = false;
@@ -879,9 +896,6 @@ async function sessionLoop(ss) {
       }
       return;
     }
-    sendCtrl(ss, { t: 'file-end', i: i });
-    await waitAck(ss, i, 10000);
-    if (ss.loopId !== lid) { ss.idx = -1; return; }
     ss.done.add(i);
     ss.idx = -1;
   }
@@ -918,7 +932,8 @@ function onSenderCtrl(ss, m) {
     ss.ready = true;
     if (!ss.running) sessionLoop(ss);
   } else if (m.t === 'done-file-ack') {
-    var fn = ss.acks.get(m.i);
+    var key = (m.seg === undefined || m.seg === null) ? m.i : (m.i + ':' + m.seg);
+    var fn = ss.acks.get(key);
     if (fn) fn();
   } else if (m.t === 'slow') {
     // 对方盘跟不上，先把水面降下来
@@ -1079,10 +1094,10 @@ function onRecvRaw(raw) {
     var f = R.files[m.i] || { name: 'unknown.bin', size: 0 };
     rProg.state(m.i, '接收中', 'active');
     rProg.title((m.i + 1) + '/' + R.files.length + ' · ' + String(f.name).split('/').pop());
-    beginFile(f.name);
+    beginFile(f.name, m.seg || 0, m.off || 0);
     return;
   }
-  if (m.t === 'file-end') { endFile(m.i); return; }
+  if (m.t === 'file-end') { endFile(m.i, m.seg || 0, m.last !== false); return; }
   if (m.t === 'pause') {
     R.paused = true; $('#rPause').textContent = '继续接收';
     setStatus('#recvStatus', '发送方暂停了传输', 'loading');
@@ -1110,10 +1125,11 @@ async function fileHandleByPath(dir, path) {
   return d.getFileHandle(fname, { create: true });
 }
 
-function beginFile(name) {
+function beginFile(name, seg, off) {
   R.chain = R.chain.then(async function () {
-    // 不在这里等上一个文件的 close（可能很慢），前面 endFile 已经把它摘掉、单独收尾了
-    if (R.cur && R.cur.close) { try { var old = R.cur; old.close(); } catch (e) {} }
+    // 上一段的收尾要先落地（不然同一个文件会开两个写句柄）；但最多等 15 秒，绝不无限等
+    if (seg > 0 && R.lastClose) { try { await Promise.race([R.lastClose, sleep(15000)]); } catch (e) {} }
+    if (R.cur && R.cur.close) { try { R.cur.close(); } catch (e) {} }
     R.cur = null;
     if (!R.dir) {
       setStatus('#recvStatus', '保存文件夹失效，请重新点「选择保存文件夹」', 'err');
@@ -1121,7 +1137,16 @@ function beginFile(name) {
     }
     try {
       var fh = await fileHandleByPath(R.dir, name);
-      var w = await fh.createWritable();
+      var w;
+      if (seg > 0) {
+        // 继续往同一个文件里写：保留已写内容，然后跳到这一段的偏移
+        w = fh.createWritable({ keepExistingData: true });
+        if (w && w.then) w = await w;
+        try { if (w.seek) await w.seek(off); } catch (e) {}
+      } else {
+        w = fh.createWritable();
+        if (w && w.then) w = await w;
+      }
       R.cur = { write: function (b) { return w.write(b); }, close: function () { return w.close(); } };
     } catch (e) {
       setStatus('#recvStatus', '写盘失败：' + (e.message || e), 'err');
@@ -1132,14 +1157,15 @@ function beginFile(name) {
 
 function queueChunk(bytes) {
   var n = bytes.length;
+  var cur = R.cur;      // 入队瞬间就锁定句柄：否则块还在排队，新文件已经把 R.cur 换掉/清空，尾部数据就丢了
   R.bytes += n;
   R.pending += n;
   rProg.setDone(R.bytes);
   // 注意：这里的 catch 不能省。写盘一旦抛错，如果让链变成 rejected，后面所有 then 都会被跳过，
   // 表现就是「传了一两个文件就没速度」，而且连 ack 都不回。所以每步都要自己兜住。
   R.chain = R.chain.then(function () {
-    if (!R.cur) { R.pending -= n; return; }
-    var r = R.cur.write(bytes);
+    if (!cur || !cur.write) { R.pending -= n; return; }
+    var r = cur.write(bytes);
     return (r && r.then ? r : Promise.resolve()).then(function () {
       R.pending -= n;
       // 水位落下来了，让发送端继续
@@ -1154,24 +1180,28 @@ function queueChunk(bytes) {
   if (!R.slowSent && R.pending > HIGH_PENDING) { R.slowSent = true; sendCtrlR({ t: 'slow' }); }
 }
 
-function endFile(i) {
+function endFile(i, seg, last) {
   // 关键：收尾的 close() 不挂到写盘链上。大文件 close 偶尔会卡住几十秒，
   // 一旦挂在链上，后面所有写、后面所有文件全被堵死，表现就是「第一个文件传完就没速度」。
   var cur = R.cur;
   R.cur = null;
-  var closing = Promise.resolve();
-  if (cur && cur.close) { try { closing = Promise.resolve(cur.close()).catch(function () {}); } catch (e) {} }
+  // 先让已排队的写全部落地（否则尾部会丢字节），再关闭；只有"关闭"这一步才计时超时
+  var closing = R.chain.then(function () {
+    if (!cur || !cur.close) return;
+    return cur.close();
+  }).catch(function () {});
+  R.lastClose = closing;
   var done = function (warn) {
+    sendCtrlR({ t: 'done-file-ack', i: i, seg: seg });
+    if (!last) return;                       // 只是分段，还没到文件结尾
     R.done.add(i);
     rProg.state(i, warn ? '已保存（有写入告警）' : '已保存', 'done');
-    sendCtrlR({ t: 'done-file-ack', i: i });
     if (R.done.size >= R.files.length) finishRecv();
   };
   var settled = false;
-  closing.then(function () { if (!settled) { settled = true; done(false); } },
-               function () { if (!settled) { settled = true; done(true); } });
-  // 15 秒还不回来就先放行，别让整条链陪着等
-  setTimeout(function () { if (!settled) { settled = true; done(true); } }, 15000);
+  var finish = function (warn) { if (!settled) { settled = true; done(warn); } };
+  closing.then(function () { finish(false); }, function () { finish(true); });
+  setTimeout(function () { finish(true); }, 20000);
 }
 
 function finishRecv() {
