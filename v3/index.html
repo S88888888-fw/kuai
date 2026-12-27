@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#f6f4ef">
 <script>try{var __t=localStorage.getItem('kuai3.theme');if(__t==='glass'||__t==='paper'){document.documentElement.setAttribute('data-theme',__t)}}catch(e){}</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>快传 v2 · P2P 大文件直传</title>
+<title>快传 v3 · P2P 大文件直传</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html{-webkit-text-size-adjust:100%}
@@ -219,7 +219,7 @@ html[data-theme="paper"] #diagBtn{background:#fff;border-color:#e0dbd0;color:#14
 <div class="wrap">
 
   <div class="hd">
-    <div class="brand"><span class="dot"></span>快传<em>V2</em></div>
+    <div class="brand"><span class="dot"></span>快传<em>V3</em></div>
     <div class="tag">流式传输 · 断点续传 · 一对多 · 暂停与限速</div>
     <button class="gear" id="diagBtn" title="连接诊断：为什么连不上 / 走在什么线路上">诊断</button>
     <button class="gear" id="themeBtn" title="夜间模式 / 白天模式"><svg class="ico ico-moon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.9 15.4A9.1 9.1 0 0 1 8.6 3.1 9.1 9.1 0 1 0 20.9 15.4z"/></svg><svg class="ico ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"><path d="M12 2.4v2.3M12 19.3v2.3M2.4 12h2.3M19.3 12h2.3M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></g></svg></button>
@@ -263,7 +263,7 @@ html[data-theme="paper"] #diagBtn{background:#fff;border-color:#e0dbd0;color:#14
 
   <!-- ============ 首页 ============ -->
   <div class="card hero" id="roleCard">
-    <h1>大文件<span>直接</span>传到对方电脑 <em style="font-style:normal;font-size:13px;opacity:.55;vertical-align:super">v3</em></h1>
+    <h1>大文件<span>直接</span>传到对方电脑</h1>
     <p class="desc">双方打开同一页面，一个房间码就能连上。文件在两台设备之间点对点走，服务器不存不转。这一版支持流式读盘、断点续传、断线自动重连、一对多同时发送、传输中暂停与限速。</p>
     <div class="role-grid">
       <button class="role-btn" data-role="send"><b>我要发送文件</b><i>选文件 → 生成房间码 → 可多人同时接收</i></button>
@@ -1608,7 +1608,7 @@ async function runDiag() {
   btn.disabled = true; btn.textContent = '自检中…';
   var L = [];
   var ua = (navigator.userAgent.match(/Edg\/[\d.]+/) || navigator.userAgent.match(/Chrome\/[\d.]+/) || ['未知浏览器'])[0];
-  L.push('快传 v2 连接诊断  ' + new Date().toLocaleString());
+  L.push('快传 v3 连接诊断  ' + new Date().toLocaleString());
   L.push('浏览器 ' + ua + ' · ' + (navigator.platform || ''));
   L.push('TURN ' + (turnReady() ? '已配置 ' + TURN.urls.length + ' 条' : '未配置（只走 STUN 直连）'));
   out.textContent = L.join('\n') + '\n\n① 检查信令服务器…';
