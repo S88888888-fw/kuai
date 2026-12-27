@@ -884,7 +884,10 @@ async function sessionLoop(ss) {
       var okSeg = await streamFile(ss, i, lid, off, len);
       if (!okSeg || ss.loopId !== lid) { segOk = false; break; }
       sendCtrl(ss, { t: 'file-end', i: i, seg: s, last: (s === segs - 1) });
-      await waitAck(ss, i + ':' + s, 20000);   // 等对方把这一段落盘；超时也继续，不卡死
+      // 最后一个文件结尾要等对方真的写进磁盘（大文件可能几分钟），期间不让看门狗误判成卡死
+      ss.awaitingAck = true;
+      await waitAck(ss, i + ':' + s, (s === segs - 1) ? 900000 : 20000);
+      ss.awaitingAck = false;
       if (ss.loopId !== lid) { segOk = false; break; }
     }
     if (!segOk) {
@@ -1199,9 +1202,23 @@ function endFile(i, seg, last) {
     if (R.done.size >= R.files.length) finishRecv();
   };
   var settled = false;
-  var finish = function (warn) { if (!settled) { settled = true; done(warn); } };
-  closing.then(function () { finish(false); }, function () { finish(true); });
-  setTimeout(function () { finish(true); }, 20000);
+  R.closing = true;
+  var finish = function (warn) { if (!settled) { settled = true; R.closing = false; done(warn); } };
+  closing.then(function () { finish(false); }, function (e) {
+    if (settled) return;
+    settled = true; R.closing = false;
+    R.lastErr = e;
+    // 写盘失败绝不能报"已保存"：大文件收尾失败会留下一个 0 字节的坏文件，必须明确喊出来
+    sendCtrlR({ t: 'done-file-ack', i: i, seg: seg });
+    var nm = (R.files[i] && R.files[i].name) ? String(R.files[i].name).split('/').pop() : ('第 ' + (i + 1) + ' 个文件');
+    rProg.state(i, '写盘失败', 'err');
+    setStatus('#recvStatus', '「' + nm + '」写入磁盘失败：' + ((e && (e.message || e.name)) || '未知原因') + '。这个文件可能不完整（甚至 0 字节），请重新传一次。', 'err');
+  });
+  // 大文件收尾可能要几十秒甚至几分钟（数据还在临时文件里等落盘）。
+  // 这里绝不设超时：提前报"完成"只会得到一个 0 字节的坏文件，比慢严重得多。
+  setTimeout(function () {
+    if (!settled) setStatus('#recvStatus', '正在把最后的数据写入磁盘，大文件要等一会儿，先别关页面…', 'loading');
+  }, 5000);
 }
 
 function finishRecv() {
@@ -1220,7 +1237,7 @@ function finishRecv() {
 /* ---- 自动重连 ---- */
 /* 接收端断流看门狗：对方通道悄悄死掉时浏览器有时不给我们 onclose，只能靠「多久没收到字节」判断 */
 setInterval(function () {
-  if (!R.started || R.finished || R.paused || !R.link) return;
+  if (!R.started || R.finished || R.paused || !R.link || R.closing) return;
   var now = Date.now();
   if (!R.lastRx) { R.lastRx = now; return; }
   if (now - R.lastRx < 12000) return;
@@ -1474,7 +1491,7 @@ setInterval(function () {
     // 限速闸门兜底：对方说了「慢」但 15 秒都没回「继续」，就当它已经跟上，别一直干等
     if (ss.throttled && ss.throttledAt && now - ss.throttledAt > 15000) { ss.throttled = false; ss.throttledAt = 0; }
     // 卡死看门狗：正在传、没暂停、30 秒一个字节都没动 → 主动断开让对方重连续传
-    if (ss.running && !ss.paused && !ss.throttled && !ss.dead && ss.lastProgress &&
+    if (ss.running && !ss.paused && !ss.throttled && !ss.dead && !ss.awaitingAck && ss.lastProgress &&
         now - ss.lastProgress > 30000 && !ss.stalled) {
       ss.stalled = true;
       if (ss.refs) ss.refs.st.textContent = '30 秒没进度，正在重连续传…';
