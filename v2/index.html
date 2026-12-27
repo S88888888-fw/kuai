@@ -709,7 +709,8 @@ function getSession(sid, link) {
       done: new Set(), ready: false, running: false,
       paused: false, aborted: false, dead: false,
       idx: -1, sentBytes: 0, acks: new Map(),
-      speed: 0, lastT: 0, lastB: 0, el: null, refs: null
+      speed: 0, lastT: 0, lastB: 0, el: null, refs: null,
+      redialing: false, redialTries: 0
     };
     S.sessions.push(ss);
     buildSessionUI(ss);
@@ -873,7 +874,8 @@ async function sessionLoop(ss) {
       ss.idx = -1;
       if (ss.loopId === lid) {
         ss.running = false;
-        setStatus('#sendStatus', '停在「' + String(pathOf(S.files[i])).split('/').pop() + '」：读文件或网络出错，点「暂停→继续」可重试，已传完的文件不会重传', 'err');
+        setStatus('#sendStatus', '停在「' + String(pathOf(S.files[i])).split('/').pop() + '」：读文件或网络出错，正在自动重连…', 'err');
+        trySenderRedial(ss);
       }
       return;
     }
@@ -899,6 +901,9 @@ function onSenderCtrl(ss, m) {
     // 接收方报上来的已完成清单最权威，直接覆盖（重连续传的唯一依据）
     ss.done = new Set(m.done || []);
     ss.paused = false;
+    ss.dead = false;
+    ss.redialTries = 0;
+    ss.throttled = false;
     var est = 0;
     for (var i = 0; i < S.files.length; i++) if (ss.done.has(i)) est += S.files[i].size;
     ss.sentBytes = est;
@@ -918,6 +923,7 @@ function onSenderCtrl(ss, m) {
   } else if (m.t === 'slow') {
     // 对方盘跟不上，先把水面降下来
     ss.throttled = true;
+    ss.throttledAt = Date.now();
     if (ss.refs) ss.refs.st.textContent = '对方写盘较慢，自动降速中';
   } else if (m.t === 'go') {
     ss.throttled = false;
@@ -960,12 +966,44 @@ function attachSenderLink(link, fixedSid) {
       ss.dead = true; ss.running = false; ss.link = null; ss.ready = false;
       ss.refs && (ss.refs.st.textContent = '已断开，等待重连…');
       updatePeerCount();
+      if (!ss.aborted && !ss.finished) trySenderRedial(ss);
     }
   };
 }
 function sessionsByLink(link) {
   for (var i = 0; i < S.sessions.length; i++) if (S.sessions[i].link === link) return S.sessions[i];
   return null;
+}
+
+/* 通道中途死掉时，发送端主动回头拨号（不能只等对方来连：对方有时收不到 onclose，会一直傻等） */
+function trySenderRedial(ss) {
+  if (!ss || ss.aborted) return;
+  if (S.mode !== 'auto' || !S.peer || S.peer.destroyed || !ss.sid) return;
+  if (ss.redialing) return;
+  ss.redialTries = (ss.redialTries || 0) + 1;
+  if (ss.redialTries > 12) {
+    setStatus('#sendStatus', '自动重连 12 次仍未成功。点右上「诊断」看 ② 有没有公网地址；或切「手动连接」用连接码重连。', 'err');
+    return;
+  }
+  ss.redialing = true;
+  setStatus('#sendStatus', '通道抖了一下，正在自动重连（第 ' + ss.redialTries + ' 次），已传完的文件不会重传…', 'loading');
+  setTimeout(function () {
+    ss.redialing = false;
+    if (ss.aborted || ss.finished) return;
+    if (ss.link && !ss.dead) return;        // 已经自己连回来了
+    var conn;
+    try { conn = S.peer.connect(ss.sid, { reliable: true, serialization: 'raw' }); }
+    catch (e) { trySenderRedial(ss); return; }
+    var t = setTimeout(function () {
+      try { conn.close(); } catch (e) {}
+      trySenderRedial(ss);
+    }, 8000);
+    conn.on('open', function () {
+      clearTimeout(t);
+      attachSenderLink(linkFromPeerConn(conn), ss.sid);
+    });
+    conn.on('error', function () { clearTimeout(t); trySenderRedial(ss); });
+  }, 600);
 }
 
 /* =====================================================================
@@ -1001,6 +1039,7 @@ function attachReceiverLink(link) {
 }
 
 function onRecvRaw(raw) {
+  R.lastRx = Date.now();
   var fr = parseFrame(raw);
   if (!fr) return;
   if (fr.kind === 'data') { queueChunk(fr.bytes); return; }
@@ -1073,7 +1112,8 @@ async function fileHandleByPath(dir, path) {
 
 function beginFile(name) {
   R.chain = R.chain.then(async function () {
-    try { if (R.cur && R.cur.close) await R.cur.close(); } catch (e) {}
+    // 不在这里等上一个文件的 close（可能很慢），前面 endFile 已经把它摘掉、单独收尾了
+    if (R.cur && R.cur.close) { try { var old = R.cur; old.close(); } catch (e) {} }
     R.cur = null;
     if (!R.dir) {
       setStatus('#recvStatus', '保存文件夹失效，请重新点「选择保存文件夹」', 'err');
@@ -1115,20 +1155,23 @@ function queueChunk(bytes) {
 }
 
 function endFile(i) {
-  R.chain = R.chain.then(function () {
-    var cur = R.cur;
-    R.cur = null;
-    if (!cur) return;
-    return cur.close().catch(function () {});
-  }).then(function () {
+  // 关键：收尾的 close() 不挂到写盘链上。大文件 close 偶尔会卡住几十秒，
+  // 一旦挂在链上，后面所有写、后面所有文件全被堵死，表现就是「第一个文件传完就没速度」。
+  var cur = R.cur;
+  R.cur = null;
+  var closing = Promise.resolve();
+  if (cur && cur.close) { try { closing = Promise.resolve(cur.close()).catch(function () {}); } catch (e) {} }
+  var done = function (warn) {
     R.done.add(i);
-    rProg.state(i, '已保存', 'done');
+    rProg.state(i, warn ? '已保存（有写入告警）' : '已保存', 'done');
     sendCtrlR({ t: 'done-file-ack', i: i });
-  }).catch(function () {
-    R.done.add(i);
-    rProg.state(i, '已保存（有写入告警）', 'done');
-    sendCtrlR({ t: 'done-file-ack', i: i });
-  });
+    if (R.done.size >= R.files.length) finishRecv();
+  };
+  var settled = false;
+  closing.then(function () { if (!settled) { settled = true; done(false); } },
+               function () { if (!settled) { settled = true; done(true); } });
+  // 15 秒还不回来就先放行，别让整条链陪着等
+  setTimeout(function () { if (!settled) { settled = true; done(true); } }, 15000);
 }
 
 function finishRecv() {
@@ -1145,6 +1188,21 @@ function finishRecv() {
 }
 
 /* ---- 自动重连 ---- */
+/* 接收端断流看门狗：对方通道悄悄死掉时浏览器有时不给我们 onclose，只能靠「多久没收到字节」判断 */
+setInterval(function () {
+  if (!R.started || R.finished || R.paused || !R.link) return;
+  var now = Date.now();
+  if (!R.lastRx) { R.lastRx = now; return; }
+  if (now - R.lastRx < 12000) return;
+  R.lastRx = now;
+  setStatus('#recvStatus', '12 秒没收到数据了，正在自动重连（已保存的文件不会重传）…', 'loading');
+  var lk = R.link;
+  try { lk.close(); } catch (e) {}
+  setTimeout(function () {
+    if (R.link === lk) { R.link = null; scheduleReconnect(); }
+  }, 400);
+}, 3000);
+
 function scheduleReconnect() {
   if (R.finished || R.mode !== 'auto' || R.reconnecting) return;
   if (R.tries >= 8) {
@@ -1383,6 +1441,8 @@ setInterval(function () {
       ss.speed = ss.speed ? ss.speed * 0.6 + inst * 0.4 : inst;
       ss.lastT = now; ss.lastB = ss.sentBytes;
     }
+    // 限速闸门兜底：对方说了「慢」但 15 秒都没回「继续」，就当它已经跟上，别一直干等
+    if (ss.throttled && ss.throttledAt && now - ss.throttledAt > 15000) { ss.throttled = false; ss.throttledAt = 0; }
     // 卡死看门狗：正在传、没暂停、30 秒一个字节都没动 → 主动断开让对方重连续传
     if (ss.running && !ss.paused && !ss.throttled && !ss.dead && ss.lastProgress &&
         now - ss.lastProgress > 30000 && !ss.stalled) {
